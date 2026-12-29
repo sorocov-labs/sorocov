@@ -342,4 +342,17 @@ mod tests {
         let m = map(&["b", "a", "c"], &[2, 0, 2, 1, 0]);
         assert_eq!(probe_counts(&m), [("b", 2), ("c", 2), ("a", 1)]);
     }
+
+    #[test]
+    fn usage_and_input_errors_exit_2() {
+        let missing = std::fs::read("definitely/not/here.json")
+            .context("reading the map")
+            .unwrap_err();
+        assert_eq!(exit_code(&missing), 2);
+        assert_eq!(exit_code(&UsageError("bad".into()).into()), 2);
+        assert_eq!(
+            exit_code(&anyhow::anyhow!("line coverage 10% is below 80%")),
+            1
+        );
+    }
 }
