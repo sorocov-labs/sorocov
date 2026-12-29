@@ -157,6 +157,14 @@ pub enum SortBy {
     Coverage,
 }
 
+/// Options for [`LineCoverage::summary_with`].
+#[derive(Debug, Clone, Copy, Default)]
+pub struct SummaryOptions {
+    pub sort: SortBy,
+    /// Print the source of uncovered lines under each file.
+    pub show_source: bool,
+}
+
 /// One file's numbers, as every report format shows them.
 #[derive(Debug, Clone, PartialEq)]
 pub struct FileRow {
@@ -273,8 +281,15 @@ impl LineCoverage {
     }
 
     pub fn summary(&self) -> String {
+        self.summary_with(&SummaryOptions::default())
+    }
+
+    /// The plain-text summary. With more than one file it ends with a
+    /// table of files and percentages.
+    pub fn summary_with(&self, opts: &SummaryOptions) -> String {
         let mut s = String::new();
-        for r in self.rows(SortBy::Name) {
+        let rows = self.rows(opts.sort);
+        for r in &rows {
             let _ = writeln!(
                 s,
                 "{}: {}/{} lines ({:.1}%)",
@@ -286,6 +301,19 @@ impl LineCoverage {
             if !r.missed.is_empty() {
                 let list: Vec<String> = r.missed.iter().map(|&(a, b)| range_text(a, b)).collect();
                 let _ = writeln!(s, "  not covered: {}", list.join(", "));
+            }
+        }
+        if rows.len() > 1 {
+            let w = rows.iter().map(|r| r.path.len()).max().unwrap_or(0).max(4);
+            let _ = writeln!(s, "\n{:<w$}  {:>11}  {:>6}", "file", "lines", "cover");
+            for r in &rows {
+                let _ = writeln!(
+                    s,
+                    "{:<w$}  {:>11}  {:>5.1}%",
+                    r.path,
+                    format!("{}/{}", r.hit, r.total),
+                    r.percent()
+                );
             }
         }
         let (hit, total) = self.totals();
