@@ -21,11 +21,11 @@ You can't add coverage from outside the engine either: wasmi, the interpreter So
 2. **Run the tests.** `sorocov test` runs `cargo test` against a copy of `soroban-env-host` with a few lines added. The test host clears its events at the start of every top-level call. The added lines save sorocov's events to `target/sorocov/events.jsonl` just before that happens. Your tests and contracts don't change, and `Cargo.lock` is put back afterwards.
 3. **Report.** `sorocov report` merges the counters and maps each basic block back to Rust lines through the DWARF line tables of the original build. It prints a summary or writes an lcov file for Codecov, Coveralls or your editor.
 
-[docs/how-it-works.md](docs/how-it-works.md) has the details, and [docs/limitations.md](docs/limitations.md) says what sorocov can't see.
+[docs/how-it-works.md](docs/how-it-works.md) has the details, and [docs/limitations.md](docs/limitations.md) says what sorocov can't see. If something goes wrong, see [docs/troubleshooting.md](docs/troubleshooting.md).
 
 ## Quick start
 
-Add a coverage profile to your workspace `Cargo.toml`:
+Add a coverage profile to your workspace `Cargo.toml` ([docs/build-profile.md](docs/build-profile.md) explains each line):
 
 ```toml
 [profile.coverage]

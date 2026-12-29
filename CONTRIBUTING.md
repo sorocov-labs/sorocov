@@ -56,6 +56,16 @@ If you go quiet for a week after being assigned, the issue may be reassigned. Ju
 
 Stay inside one module where you can. Start PR titles with the module: `instrument: ...`, `report: ...`.
 
+## Reading the code
+
+The crate is small. Read it in the order a coverage run goes through it:
+
+1. **`instrument::instrument`** (`src/instrument.rs`): parses the contract with walrus, plans a probe for every basic block, adds the counter globals and `__sorocov_flush`, wraps the exports, and maps each probe to source lines through `dwarf::LineTable`.
+2. **`host_patch::run_tests`** (`src/host_patch/mod.rs`): copies and patches soroban-env-host, runs `cargo test` against it, and puts `Cargo.lock` back. The inserted code is `src/host_patch/snippet.rs`.
+3. **`report::line_coverage`** (`src/report.rs`): ORs the counter words from all events and turns probes back into covered and uncovered lines. `report::collect` reads the events first.
+
+`src/main.rs` only parses arguments and calls these. `src/map.rs` defines the coverage map that connects step 1 to step 3.
+
 ## Rules for instrumentation
 
 The instrumented contract has to behave exactly like the original apart from the counters. Every change to `src/instrument.rs` must keep these true:

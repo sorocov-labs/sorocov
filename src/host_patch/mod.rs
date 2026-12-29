@@ -119,6 +119,52 @@ fn copy_dir(from: &Path, to: &Path) -> Result<()> {
     Ok(())
 }
 
+/// The directory that holds `Cargo.lock`: `dir` itself, or the workspace
+/// root `cargo locate-project --workspace` finds from it.
+pub fn workspace_root(dir: &Path) -> Result<PathBuf> {
+    if dir.join("Cargo.lock").is_file() {
+        return Ok(dir.to_path_buf());
+    }
+    let out = Command::new("cargo")
+        .args(["locate-project", "--workspace", "--message-format", "plain"])
+        .current_dir(dir)
+        .output()
+        .context("running cargo locate-project")?;
+    if !out.status.success() {
+        bail!(
+            "{} isn't inside a cargo workspace: {}",
+            dir.display(),
+            String::from_utf8_lossy(&out.stderr).trim()
+        );
+    }
+    let manifest = PathBuf::from(String::from_utf8_lossy(&out.stdout).trim());
+    let root = manifest
+        .parent()
+        .map(Path::to_path_buf)
+        .context("cargo locate-project printed an empty path")?;
+    if !root.join("Cargo.lock").is_file() {
+        bail!(
+            "{} has no Cargo.lock; run `cargo generate-lockfile` there first",
+            root.display()
+        );
+    }
+    Ok(root)
+}
+
+/// What the marker file in a patched copy holds: a hash of everything
+/// sorocov changes in the copy. A sorocov upgrade that doesn't change the
+/// patch keeps the copy and its build, which saves minutes.
+fn stamp() -> String {
+    use sha2::{Digest, Sha256};
+    let h = Sha256::digest(format!("{SNIPPET}\n#![allow(warnings)]\n").as_bytes());
+    format!("sorocov patch {}\n", hex::encode(&h[..8]))
+}
+
+/// True when `dest` is a patched copy made with the current patch.
+fn is_current(dest: &Path) -> bool {
+    std::fs::read_to_string(dest.join(MARKER)).is_ok_and(|s| s == stamp())
+}
+
 /// Makes (or reuses) a patched copy of the host under `dir` and returns
 /// its path.
 pub fn prepare_patched_host(workspace: &Path, dir: &Path) -> Result<PathBuf> {
@@ -126,8 +172,7 @@ pub fn prepare_patched_host(workspace: &Path, dir: &Path) -> Result<PathBuf> {
         .with_context(|| format!("reading {}/Cargo.lock", workspace.display()))?;
     let version = locked_host_version(&lock)?;
     let dest = dir.join(format!("soroban-env-host-{version}"));
-    let stamp = format!("sorocov {} (lints allowed)\n", env!("CARGO_PKG_VERSION"));
-    if std::fs::read_to_string(dest.join(MARKER)).ok().as_deref() == Some(stamp.as_str()) {
+    if is_current(&dest) {
         return Ok(dest);
     }
     let source = match find_registry_source(&version) {
@@ -157,8 +202,34 @@ pub fn prepare_patched_host(workspace: &Path, dir: &Path) -> Result<PathBuf> {
     let lib = dest.join("src/lib.rs");
     let source = std::fs::read_to_string(&lib)?;
     std::fs::write(&lib, format!("#![allow(warnings)]\n{source}"))?;
-    std::fs::write(dest.join(MARKER), stamp)?;
+    std::fs::write(dest.join(MARKER), stamp())?;
     Ok(dest)
+}
+
+/// Where `run_tests` keeps the original `Cargo.lock`, under
+/// `target/sorocov`.
+const LOCK_BACKUP: &str = "Cargo.lock.orig";
+
+/// Puts back a `Cargo.lock` saved by a run that didn't finish. Returns
+/// whether there was one.
+fn restore_backup(root: &Path, work: &Path) -> Result<bool> {
+    let backup = work.join(LOCK_BACKUP);
+    let Ok(saved) = std::fs::read(&backup) else {
+        return Ok(false);
+    };
+    std::fs::write(root.join("Cargo.lock"), saved)
+        .context("restoring Cargo.lock from an interrupted run")?;
+    std::fs::remove_file(&backup)?;
+    eprintln!("restored Cargo.lock from an interrupted sorocov run");
+    Ok(true)
+}
+
+/// Cargo flags that refuse any `Cargo.lock` change. Pointing cargo at the
+/// patched host changes the lock file for the length of the run.
+fn conflicting_flag(args: &[String]) -> Option<&str> {
+    args.iter()
+        .map(String::as_str)
+        .find(|a| matches!(*a, "--locked" | "--frozen"))
 }
 
 pub struct TestRun<'a> {
@@ -170,15 +241,33 @@ pub struct TestRun<'a> {
 /// Runs `cargo test` with the patched host and returns whether it passed.
 /// `Cargo.lock` is restored even if the run fails.
 pub fn run_tests(run: &TestRun) -> Result<bool> {
-    let work = run.workspace.join("target").join("sorocov");
-    let host = prepare_patched_host(run.workspace, &work.join("host"))?;
+    if let Some(flag) = conflicting_flag(run.cargo_args) {
+        // An I/O "invalid input" error, so the CLI treats it like any other
+        // bad argument.
+        let msg = format!(
+            "`{flag}` can't be used with `sorocov test`: pointing cargo at the patched \
+             soroban-env-host changes Cargo.lock for the length of the run (it is restored \
+             afterwards). Check the lock file with a separate `cargo test {flag}`."
+        );
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, msg).into());
+    }
+    // Tests run where the user pointed us; the lock file, the patched
+    // host and the build live at the workspace root.
+    let root = workspace_root(run.workspace)?;
+    let work = root.join("target").join("sorocov");
+    restore_backup(&root, &work)?;
+    let host = prepare_patched_host(&root, &work.join("host"))?;
     if let Some(parent) = run.events.parent() {
         std::fs::create_dir_all(parent)?;
     }
     std::fs::write(run.events, "")?;
 
-    let lock_path = run.workspace.join("Cargo.lock");
+    let lock_path = root.join("Cargo.lock");
     let lock = std::fs::read(&lock_path)?;
+    // If the run is interrupted (Ctrl-C stops sorocov along with cargo),
+    // the next run puts this back.
+    let backup = work.join(LOCK_BACKUP);
+    std::fs::write(&backup, &lock).context("backing up Cargo.lock")?;
     let host_path = host.to_string_lossy().replace('\\', "/");
     let mut cmd = Command::new("cargo");
     cmd.arg("test")
@@ -196,6 +285,7 @@ pub fn run_tests(run: &TestRun) -> Result<bool> {
     }
     let status = cmd.status().context("running cargo test");
     std::fs::write(&lock_path, lock).context("restoring Cargo.lock")?;
+    let _ = std::fs::remove_file(&backup);
     Ok(status?.success())
 }
 
@@ -221,6 +311,60 @@ mod tests {
         let once = patch_source(&src).unwrap();
         assert!(once.contains("SOROCOV_EVENTS"));
         assert_eq!(patch_source(&once).unwrap(), once);
+    }
+
+    #[test]
+    fn spots_flags_that_refuse_lock_changes() {
+        let args = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(
+            conflicting_flag(&args(&["-p", "x", "--locked"])),
+            Some("--locked")
+        );
+        assert_eq!(conflicting_flag(&args(&["--frozen"])), Some("--frozen"));
+        assert_eq!(conflicting_flag(&args(&["--offline", "-q"])), None);
+    }
+
+    fn scratch(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("sorocov-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn the_cache_stamp_ignores_the_sorocov_version() {
+        assert!(!stamp().contains(env!("CARGO_PKG_VERSION")));
+        let dir = scratch("stamp");
+        std::fs::write(dir.join(MARKER), stamp()).unwrap();
+        assert!(is_current(&dir));
+        std::fs::write(dir.join(MARKER), "sorocov 0.0.9 (lints allowed)\n").unwrap();
+        assert!(!is_current(&dir));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn finds_the_workspace_root_from_a_member() {
+        let root = workspace_root(Path::new("examples/counter-tests")).unwrap();
+        assert_eq!(
+            std::fs::canonicalize(root).unwrap(),
+            std::fs::canonicalize("examples").unwrap()
+        );
+    }
+
+    #[test]
+    fn restores_a_lock_left_by_an_interrupted_run() {
+        let dir = scratch("restore");
+        let work = dir.join("target/sorocov");
+        std::fs::create_dir_all(&work).unwrap();
+        std::fs::write(dir.join("Cargo.lock"), "patched").unwrap();
+        std::fs::write(work.join(LOCK_BACKUP), "original").unwrap();
+        assert!(restore_backup(&dir, &work).unwrap());
+        assert_eq!(
+            std::fs::read_to_string(dir.join("Cargo.lock")).unwrap(),
+            "original"
+        );
+        assert!(!restore_backup(&dir, &work).unwrap());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
