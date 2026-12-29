@@ -147,6 +147,16 @@ fn parse_recorded(v: &Value) -> Option<(u32, Vec<u32>, bool)> {
     ))
 }
 
+/// How reports order their files.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, clap::ValueEnum)]
+pub enum SortBy {
+    /// Alphabetically by path.
+    #[default]
+    Name,
+    /// Least covered first, then by path.
+    Coverage,
+}
+
 /// One file's numbers, as every report format shows them.
 #[derive(Debug, Clone, PartialEq)]
 pub struct FileRow {
@@ -226,9 +236,10 @@ impl LineCoverage {
         (hit, total)
     }
 
-    /// One row per file, in path order.
-    pub fn rows(&self) -> Vec<FileRow> {
-        self.files
+    /// One row per file, ordered by `sort`.
+    pub fn rows(&self, sort: SortBy) -> Vec<FileRow> {
+        let mut rows: Vec<FileRow> = self
+            .files
             .iter()
             .map(|(path, lines)| FileRow {
                 path: path.clone(),
@@ -236,7 +247,15 @@ impl LineCoverage {
                 total: lines.len(),
                 missed: ranges(lines.iter().filter(|(_, h)| !**h).map(|(l, _)| *l)),
             })
-            .collect()
+            .collect();
+        if sort == SortBy::Coverage {
+            rows.sort_by(|a, b| {
+                a.percent()
+                    .total_cmp(&b.percent())
+                    .then(a.path.cmp(&b.path))
+            });
+        }
+        rows
     }
 
     /// Writes an lcov tracefile (`TN`/`SF`/`DA`/`LF`/`LH` records).
@@ -255,7 +274,7 @@ impl LineCoverage {
 
     pub fn summary(&self) -> String {
         let mut s = String::new();
-        for r in self.rows() {
+        for r in self.rows(SortBy::Name) {
             let _ = writeln!(
                 s,
                 "{}: {}/{} lines ({:.1}%)",
