@@ -14,6 +14,7 @@ exclude = ["examples/target"]
 addr2line = "0.27.1"
 anyhow = "1.0.105"
 clap = { version = "4.6.10", features = ["derive"] }
+clap_complete = "4.6.5"
 gimli = "0.34.1"
 hex = "0.4.3"
 serde = { version = "1.0.230", features = ["derive"] }
