@@ -1,5 +1,17 @@
 # Command line
 
+## `sorocov instrument`
+
+```sh
+sorocov instrument a.wasm b.wasm c.wasm      # each in place, maps next to them
+sorocov instrument a.wasm -o out.wasm --map out.json
+sorocov instrument -v a.wasm                 # also list probes per function
+```
+
+`-o/--output` and `--map` only work with a single input. With several inputs each file is rewritten in place and its map is written to `<file>.sorocov.json`.
+
+`--verbose` lists each function with the number of probes (basic blocks) it got, largest first. Use it when a function you expected to see in the report is missing: functions the compiler inlined everywhere have no code of their own.
+
 ## Exit codes
 
 | Code | Meaning |
