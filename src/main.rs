@@ -81,6 +81,7 @@ enum Cmd {
 enum Format {
     Summary,
     Lcov,
+    Json,
 }
 
 fn main() -> Result<()> {
@@ -157,6 +158,7 @@ fn main() -> Result<()> {
                 ..Default::default()
             };
             let mut text = String::new();
+            let mut contracts = Vec::new();
             let (mut hit, mut total) = (0, 0);
             for m in &maps {
                 let map: CoverageMap = serde_json::from_str(
@@ -183,10 +185,15 @@ fn main() -> Result<()> {
                 let (a, b) = cov.totals();
                 hit += a;
                 total += b;
-                text.push_str(&match format {
-                    Format::Summary => cov.summary_with(&opts),
-                    Format::Lcov => cov.to_lcov(),
-                });
+                match format {
+                    Format::Summary => text.push_str(&cov.summary_with(&opts)),
+                    Format::Lcov => text.push_str(&cov.to_lcov()),
+                    Format::Json => contracts.push(cov.to_json(&m.display().to_string())),
+                }
+            }
+            if let Format::Json = format {
+                text = serde_json::to_string_pretty(&report::json_report(contracts, hit, total))?;
+                text.push('\n');
             }
             match output {
                 Some(p) => {
