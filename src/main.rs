@@ -1,4 +1,4 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, Result, bail};
 use clap::{Parser, Subcommand, ValueEnum};
@@ -92,29 +92,7 @@ fn main() -> Result<()> {
             flush,
             verbose,
         } => {
-            let bytes =
-                std::fs::read(&wasm).with_context(|| format!("reading {}", wasm.display()))?;
-            let out = instrument(&bytes, &Options { flush })?;
-            let output = output.unwrap_or_else(|| wasm.clone());
-            let map_path = map.unwrap_or_else(|| default_map_path(&output));
-            std::fs::write(&output, &out.wasm)
-                .with_context(|| format!("writing {}", output.display()))?;
-            std::fs::write(&map_path, serde_json::to_string_pretty(&out.map)?)
-                .with_context(|| format!("writing {}", map_path.display()))?;
-            eprintln!(
-                "instrumented {}: {} probes in {} functions, {} -> {} bytes; map at {}",
-                wasm.display(),
-                out.map.probes.len(),
-                out.map.functions.len(),
-                bytes.len(),
-                out.wasm.len(),
-                map_path.display()
-            );
-            if verbose {
-                for (name, n) in probe_counts(&out.map).into_iter().filter(|(_, n)| *n > 0) {
-                    eprintln!("  {n:>6}  {name}");
-                }
-            }
+            instrument_one(&wasm, output, map, flush, verbose)?;
         }
         Cmd::Test {
             workspace,
@@ -228,4 +206,36 @@ fn probe_counts(map: &CoverageMap) -> Vec<(&str, usize)> {
         .collect();
     out.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(b.0)));
     out
+}
+
+/// Instruments one WASM file and writes it with its coverage map.
+fn instrument_one(
+    wasm: &Path,
+    output: Option<PathBuf>,
+    map: Option<PathBuf>,
+    flush: FlushMode,
+    verbose: bool,
+) -> Result<()> {
+    let bytes = std::fs::read(wasm).with_context(|| format!("reading {}", wasm.display()))?;
+    let out = instrument(&bytes, &Options { flush })?;
+    let output = output.unwrap_or_else(|| wasm.to_path_buf());
+    let map_path = map.unwrap_or_else(|| default_map_path(&output));
+    std::fs::write(&output, &out.wasm).with_context(|| format!("writing {}", output.display()))?;
+    std::fs::write(&map_path, serde_json::to_string_pretty(&out.map)?)
+        .with_context(|| format!("writing {}", map_path.display()))?;
+    eprintln!(
+        "instrumented {}: {} probes in {} functions, {} -> {} bytes; map at {}",
+        wasm.display(),
+        out.map.probes.len(),
+        out.map.functions.len(),
+        bytes.len(),
+        out.wasm.len(),
+        map_path.display()
+    );
+    if verbose {
+        for (name, n) in probe_counts(&out.map).into_iter().filter(|(_, n)| *n > 0) {
+            eprintln!("  {n:>6}  {name}");
+        }
+    }
+    Ok(())
 }
