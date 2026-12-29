@@ -36,3 +36,17 @@ The events of each test's last call are never cleared, so they end up in the tes
 ## Reporting
 
 For every probe whose bit is set in any event, the probe's lines count as covered. A line counts as instrumented if any probe maps to it, so lines with no code of their own (blank lines, `}`, `use`) are left out. Lines from dependencies and the Rust toolchain are left out unless you pass `--all-files`.
+
+## Reading an instrumented module
+
+Everything sorocov adds has a name, so `wasm-tools print` output is easy to follow:
+
+- `__sorocov_word_N`: the counter globals. Probe `i` is bit `i % 32` of word `i / 32`.
+- `__sorocov_flush`: reports the words as an event and clears them.
+- `__sorocov_wrap_<export>`: calls the original exported function, then the flush.
+
+Before writing the file, sorocov validates the instrumented module with wasmparser, so a bug in the instrumentation is reported there and not as a host error in a test. It also refuses a module that already imports `v._`, `v.6` or `x.1` with a type other than Soroban's.
+
+Function names in the coverage map are demangled (`counter::Counter::increment`, without the hash). Source paths use `/` even for contracts built on Windows.
+
+When `sorocov report` loads a map it checks the format version, that `words` matches the number of probes, and that every probe's function and file indexes exist, so a damaged map gives an error instead of a crash.

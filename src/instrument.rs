@@ -32,6 +32,9 @@ use crate::{
 /// Event topic that marks a sorocov counter event.
 pub const TOPIC: &str = "sorocov";
 
+/// Name (and export name) of the function that reports the counters.
+pub const FLUSH: &str = "__sorocov_flush";
+
 /// Host functions sorocov calls, as `(module, name)` from soroban-env's
 /// `env.json`. These names are part of the protocol and don't change.
 const VEC_NEW: (&str, &str) = ("v", "_");
@@ -68,12 +71,12 @@ pub fn instrument(original: &[u8], opts: &Options) -> Result<Instrumented> {
         .generate_dwarf(false)
         .generate_producers_section(false);
     let mut module = config.parse(original).context("parsing the WASM module")?;
-    if module.exports.iter().any(|e| e.name == "__sorocov_flush") {
+    if module.exports.iter().any(|e| e.name == FLUSH) {
         bail!("this WASM file is already instrumented");
     }
     strip_debug_sections(&mut module);
 
-    let imports = HostImports::find_or_add(&mut module);
+    let imports = HostImports::find_or_add(&mut module)?;
     let originals: Vec<FunctionId> = module.funcs.iter_local().map(|(id, _)| id).collect();
 
     // Probe every basic block of the contract's own functions.
@@ -97,13 +100,14 @@ pub fn instrument(original: &[u8], opts: &Options) -> Result<Instrumented> {
         pending.push((fid, func.entry_block(), planned));
     }
     let probe_count = probes.probes.len();
-    for _ in 0..probe_count.div_ceil(32).max(1) {
-        words.push(module.globals.add_local(
-            ValType::I32,
-            true,
-            false,
-            ConstExpr::Value(Value::I32(0)),
-        ));
+    for i in 0..probe_count.div_ceil(32).max(1) {
+        let word =
+            module
+                .globals
+                .add_local(ValType::I32, true, false, ConstExpr::Value(Value::I32(0)));
+        // Shows up in `wasm-tools print`, which helps when debugging.
+        module.globals.get_mut(word).name = Some(format!("__sorocov_word_{i}"));
+        words.push(word);
     }
 
     let flush = build_flush(&mut module, &imports, &words, module_id);
@@ -117,7 +121,7 @@ pub fn instrument(original: &[u8], opts: &Options) -> Result<Instrumented> {
         insert_flushes(func, func.entry_block(), flush, &imports, opts.flush);
     }
     wrap_exports(&mut module, flush, &originals);
-    module.exports.add("__sorocov_flush", flush);
+    module.exports.add(FLUSH, flush);
 
     // Turn instruction offsets into source lines.
     let mut files: BTreeMap<String, u32> = BTreeMap::new();
@@ -144,6 +148,7 @@ pub fn instrument(original: &[u8], opts: &Options) -> Result<Instrumented> {
     }
 
     let wasm = module.emit_wasm();
+    validate_output(&wasm)?;
     Ok(Instrumented {
         wasm,
         map: CoverageMap {
@@ -159,6 +164,20 @@ pub fn instrument(original: &[u8], opts: &Options) -> Result<Instrumented> {
     })
 }
 
+/// Checks the instrumented module with wasmparser, so a sorocov bug shows
+/// up here rather than as an obscure host error in a test. Soroban checks
+/// which WASM features a contract uses when it is uploaded.
+fn validate_output(wasm: &[u8]) -> Result<()> {
+    wasmparser::Validator::new()
+        .validate_all(wasm)
+        .map(|_| ())
+        .map_err(|e| {
+            anyhow::anyhow!(
+                "sorocov produced an invalid module ({e}); please open an issue and attach the contract"
+            )
+        })
+}
+
 fn strip_debug_sections(module: &mut Module) {
     let names: Vec<String> = module
         .customs
@@ -172,12 +191,16 @@ fn strip_debug_sections(module: &mut Module) {
 }
 
 fn function_name(module: &Module, fid: FunctionId) -> String {
-    module
-        .funcs
-        .get(fid)
-        .name
-        .clone()
-        .unwrap_or_else(|| format!("func{}", fid.index()))
+    match &module.funcs.get(fid).name {
+        Some(raw) => readable_name(raw),
+        None => format!("func{}", fid.index()),
+    }
+}
+
+/// Demangles a Rust symbol without its hash suffix. Names that aren't
+/// mangled come back unchanged.
+fn readable_name(raw: &str) -> String {
+    format!("{:#}", rustc_demangle::demangle(raw))
 }
 
 struct HostImports {
@@ -189,7 +212,7 @@ struct HostImports {
 }
 
 impl HostImports {
-    fn find_or_add(module: &mut Module) -> Self {
+    fn find_or_add(module: &mut Module) -> Result<Self> {
         let existing: HashMap<(String, String), FunctionId> = module
             .imports
             .iter()
@@ -199,27 +222,50 @@ impl HostImports {
             })
             .collect();
         let all = existing.values().copied().collect();
-        let get = |m: &mut Module, (mo, na): (&str, &str), params: &[ValType]| {
+        let get = |m: &mut Module,
+                   (mo, na): (&str, &str),
+                   params: &[ValType]|
+         -> Result<FunctionId> {
             if let Some(&f) = existing.get(&(mo.to_string(), na.to_string())) {
-                return f;
+                let ty = m.types.get(m.funcs.get(f).ty());
+                if ty.params() != params || ty.results() != [ValType::I64] {
+                    bail!(
+                        "the module imports host function `{mo}.{na}` as {}, but Soroban's is {}; \
+                         is this a Soroban contract?",
+                        signature(ty.params(), ty.results()),
+                        signature(params, &[ValType::I64])
+                    );
+                }
+                return Ok(f);
             }
             let ty = m.types.add(params, &[ValType::I64]);
-            m.add_import_func(mo, na, ty).0
+            Ok(m.add_import_func(mo, na, ty).0)
         };
-        let vec_new = get(module, VEC_NEW, &[]);
-        let vec_push_back = get(module, VEC_PUSH_BACK, &[ValType::I64, ValType::I64]);
-        let contract_event = get(module, CONTRACT_EVENT, &[ValType::I64, ValType::I64]);
+        let vec_new = get(module, VEC_NEW, &[])?;
+        let vec_push_back = get(module, VEC_PUSH_BACK, &[ValType::I64, ValType::I64])?;
+        let contract_event = get(module, CONTRACT_EVENT, &[ValType::I64, ValType::I64])?;
         let fail_with_error = existing
             .get(&(FAIL_WITH_ERROR.0.into(), FAIL_WITH_ERROR.1.into()))
             .copied();
-        Self {
+        Ok(Self {
             vec_new,
             vec_push_back,
             contract_event,
             fail_with_error,
             all,
-        }
+        })
     }
+}
+
+/// `(i64, i64) -> i64`, for error messages.
+fn signature(params: &[ValType], results: &[ValType]) -> String {
+    let list = |ts: &[ValType]| {
+        ts.iter()
+            .map(|t| format!("{t:?}").to_lowercase())
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    format!("({}) -> ({})", list(params), list(results))
 }
 
 #[derive(Default)]
@@ -427,7 +473,7 @@ fn build_flush(
     module_id: u32,
 ) -> FunctionId {
     let mut b = FunctionBuilder::new(&mut module.types, &[], &[]);
-    b.name("__sorocov_flush".into());
+    b.name(FLUSH.into());
     let topics = module.locals.add(ValType::I64);
     let data = module.locals.add(ValType::I64);
     {
@@ -479,21 +525,23 @@ fn build_flush(
 /// Points each exported contract function at a wrapper that calls the
 /// original and then flushes.
 fn wrap_exports(module: &mut Module, flush: FunctionId, originals: &[FunctionId]) {
-    let targets: Vec<(walrus::ExportId, FunctionId)> = module
+    let targets: Vec<(walrus::ExportId, String, FunctionId)> = module
         .exports
         .iter()
         .filter_map(|e| match e.item {
-            ExportItem::Function(f) if originals.contains(&f) => Some((e.id(), f)),
+            ExportItem::Function(f) if originals.contains(&f) => Some((e.id(), e.name.clone(), f)),
             _ => None,
         })
         .collect();
     let mut wrappers: HashMap<FunctionId, FunctionId> = HashMap::new();
-    for (eid, f) in targets {
+    for (eid, export, f) in targets {
         let wrapper = *wrappers.entry(f).or_insert_with(|| {
             let ty = module.types.get(module.funcs.get(f).ty()).clone();
             let params: Vec<_> = ty.params().iter().map(|&t| module.locals.add(t)).collect();
             let results: Vec<_> = ty.results().iter().map(|&t| module.locals.add(t)).collect();
             let mut b = FunctionBuilder::new(&mut module.types, ty.params(), ty.results());
+            // Several exports can share a function; the first one names it.
+            b.name(format!("__sorocov_wrap_{export}"));
             {
                 let mut body = b.func_body();
                 for &p in &params {
@@ -523,6 +571,55 @@ mod tests {
         // "a" is code 38: body 38, shifted past the 8 tag bits.
         assert_eq!(symbol_val("a"), (38 << 8) | 14);
         assert_eq!(symbol_val("_0"), ((1 << 6 | 2) << 8) | 14);
+    }
+
+    #[test]
+    fn refuses_a_host_import_with_the_wrong_type() {
+        let mut m = Module::default();
+        let ty = m.types.add(&[ValType::I32], &[ValType::I32]);
+        m.add_import_func("x", "1", ty);
+        let err = HostImports::find_or_add(&mut m)
+            .err()
+            .expect("a mistyped import must be refused");
+        let msg = err.to_string();
+        assert!(msg.contains("`x.1`"), "{msg}");
+        assert!(msg.contains("(i32) -> (i32)"), "{msg}");
+    }
+
+    #[test]
+    fn reuses_a_host_import_with_the_right_type() {
+        let mut m = Module::default();
+        let ty = m.types.add(&[ValType::I64, ValType::I64], &[ValType::I64]);
+        let (f, _) = m.add_import_func("x", "1", ty);
+        let imports = HostImports::find_or_add(&mut m).unwrap();
+        assert_eq!(imports.contract_event, f);
+    }
+
+    #[test]
+    fn validation_accepts_a_valid_module() {
+        let mut m = Module::default();
+        let mut b = FunctionBuilder::new(&mut m.types, &[], &[]);
+        b.func_body().i32_const(1).drop();
+        let f = b.finish(vec![], &mut m.funcs);
+        m.exports.add("f", f);
+        assert!(validate_output(&m.emit_wasm()).is_ok());
+    }
+
+    #[test]
+    fn validation_rejects_a_broken_module() {
+        // A code section with one body and no function section.
+        let broken = [0, 97, 115, 109, 1, 0, 0, 0, 10, 4, 1, 2, 0, 11];
+        let err = validate_output(&broken).unwrap_err().to_string();
+        assert!(err.contains("invalid module"), "{err}");
+    }
+
+    #[test]
+    fn demangles_rust_symbols_without_the_hash() {
+        assert_eq!(
+            readable_name("_ZN7counter7Counter9increment17h0123456789abcdefE"),
+            "counter::Counter::increment"
+        );
+        assert_eq!(readable_name("increment"), "increment");
     }
 
     #[test]

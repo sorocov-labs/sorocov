@@ -61,6 +61,45 @@ impl LineTable {
         let ctx = self.ctx.as_ref()?;
         let addr = (offset as u64).checked_sub(self.code_start)?;
         let loc = ctx.find_location(addr).ok()??;
-        Some((Cow::Owned(loc.file?.to_string()), loc.line?))
+        Some((Cow::Owned(normalize_path(loc.file?)), loc.line?))
+    }
+}
+
+/// Uses `/` as the separator, so paths from contracts built on Windows
+/// match the same patterns as Unix ones (dependency filters, sorocov-web,
+/// lcov consumers).
+pub fn normalize_path(path: &str) -> String {
+    // `\\?\C:\...` paths come from tools that canonicalize on Windows.
+    let path = path.strip_prefix(r"\\?\").unwrap_or(path);
+    path.replace('\\', "/")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::report::is_dependency;
+
+    #[test]
+    fn windows_paths_use_forward_slashes() {
+        assert_eq!(
+            normalize_path(r"C:\work\counter\src\lib.rs"),
+            "C:/work/counter/src/lib.rs"
+        );
+        assert_eq!(normalize_path(r"\\?\C:\work\lib.rs"), "C:/work/lib.rs");
+        assert_eq!(normalize_path("/home/u/lib.rs"), "/home/u/lib.rs");
+    }
+
+    #[test]
+    fn windows_dependency_paths_are_left_out() {
+        for p in [
+            r"C:\Users\x\.cargo\registry\src\index.crates.io-1\soroban-sdk-30.0.0\src\env.rs",
+            r"C:\Users\x\.cargo\git\checkouts\dep\src\lib.rs",
+            r"C:\Users\x\.rustup\toolchains\stable\lib\rustlib\src\rust\library\core\src\num.rs",
+        ] {
+            assert!(is_dependency(&normalize_path(p)), "{p}");
+        }
+        assert!(!is_dependency(&normalize_path(
+            r"C:\work\counter\src\lib.rs"
+        )));
     }
 }
