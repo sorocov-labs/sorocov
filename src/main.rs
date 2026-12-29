@@ -4,7 +4,7 @@ use std::{
 };
 
 use anyhow::{Context as _, Result, bail};
-use clap::{Parser, Subcommand, ValueEnum};
+use clap::{CommandFactory, Parser, Subcommand, ValueEnum};
 use sorocov::{
     instrument::{Options, instrument},
     map::{CoverageMap, FlushMode, MAP_VERSION},
@@ -44,6 +44,11 @@ enum Cmd {
         /// Also print how many probes each function got, largest first.
         #[arg(short, long)]
         verbose: bool,
+    },
+    /// Print a shell completion script to stdout.
+    Completions {
+        /// The shell to generate completions for.
+        shell: clap_complete::Shell,
     },
     /// Run `cargo test` with a patched Soroban host that records coverage
     /// events from every contract call, including failed ones.
@@ -107,6 +112,14 @@ fn run() -> Result<()> {
             for w in &wasm {
                 instrument_one(w, output.clone(), map.clone(), flush, verbose)?;
             }
+        }
+        Cmd::Completions { shell } => {
+            clap_complete::generate(
+                shell,
+                &mut Cli::command(),
+                "sorocov",
+                &mut std::io::stdout(),
+            );
         }
         Cmd::Test {
             workspace,
