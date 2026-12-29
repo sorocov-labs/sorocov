@@ -23,8 +23,9 @@ struct Cli {
 enum Cmd {
     /// Add coverage counters to a contract built with DWARF line tables.
     Instrument {
-        /// The contract WASM file (built with the `coverage` profile).
-        wasm: PathBuf,
+        /// The contract WASM files (built with the `coverage` profile).
+        #[arg(required = true)]
+        wasm: Vec<PathBuf>,
         /// Where to write the instrumented WASM. Defaults to overwriting
         /// the input, so tests that import it pick it up unchanged.
         #[arg(short, long)]
@@ -92,7 +93,9 @@ fn main() -> Result<()> {
             flush,
             verbose,
         } => {
-            instrument_one(&wasm, output, map, flush, verbose)?;
+            for w in &wasm {
+                instrument_one(w, output.clone(), map.clone(), flush, verbose)?;
+            }
         }
         Cmd::Test {
             workspace,
