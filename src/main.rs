@@ -312,3 +312,34 @@ fn parse_cli() -> Cli {
     let matches = Cli::command().long_version(long).get_matches();
     Cli::from_arg_matches(&matches).unwrap_or_else(|e| e.exit())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sorocov::map::Probe;
+
+    fn map(functions: &[&str], probes: &[u32]) -> CoverageMap {
+        CoverageMap {
+            sorocov: MAP_VERSION,
+            module_id: 0,
+            wasm_sha256: String::new(),
+            words: 1,
+            flush: FlushMode::Exit,
+            files: vec![],
+            functions: functions.iter().map(|s| s.to_string()).collect(),
+            probes: probes
+                .iter()
+                .map(|&function| Probe {
+                    function,
+                    lines: vec![],
+                })
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn probe_counts_are_largest_first_then_by_name() {
+        let m = map(&["b", "a", "c"], &[2, 0, 2, 1, 0]);
+        assert_eq!(probe_counts(&m), [("b", 2), ("c", 2), ("a", 1)]);
+    }
+}
