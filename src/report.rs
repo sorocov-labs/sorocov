@@ -147,6 +147,22 @@ fn parse_recorded(v: &Value) -> Option<(u32, Vec<u32>, bool)> {
     ))
 }
 
+/// One file's numbers, as every report format shows them.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FileRow {
+    pub path: String,
+    pub hit: usize,
+    pub total: usize,
+    /// Uncovered lines as inclusive `(first, last)` runs.
+    pub missed: Vec<(u32, u32)>,
+}
+
+impl FileRow {
+    pub fn percent(&self) -> f64 {
+        pct(self.hit, self.total)
+    }
+}
+
 /// Line coverage for one contract.
 pub struct LineCoverage {
     /// file -> line -> covered
@@ -208,6 +224,19 @@ impl LineCoverage {
             hit += lines.values().filter(|&&h| h).count();
         }
         (hit, total)
+    }
+
+    /// One row per file, in path order.
+    pub fn rows(&self) -> Vec<FileRow> {
+        self.files
+            .iter()
+            .map(|(path, lines)| FileRow {
+                path: path.clone(),
+                hit: lines.values().filter(|&&h| h).count(),
+                total: lines.len(),
+                missed: ranges(lines.iter().filter(|(_, h)| !**h).map(|(l, _)| *l)),
+            })
+            .collect()
     }
 
     /// Writes an lcov tracefile (`TN`/`SF`/`DA`/`LF`/`LH` records).
