@@ -296,6 +296,46 @@ impl LineCoverage {
         json!({"map": map, "files": files, "functions": functions, "total": totals_json(hit, total)})
     }
 
+    /// A Markdown table of files, then the uncovered lines, linked to the
+    /// source on GitHub when `links` is given.
+    pub fn to_markdown(&self, sort: SortBy, links: Option<&Links>) -> String {
+        let name = |p: &str| links.and_then(|l| l.relative(p)).unwrap_or(p).to_string();
+        let rows = self.rows(sort);
+        let mut s = String::from("| File | Lines | Coverage |\n|---|---:|---:|\n");
+        for r in &rows {
+            let _ = writeln!(
+                s,
+                "| `{}` | {}/{} | {:.1}% |",
+                name(&r.path),
+                r.hit,
+                r.total,
+                r.percent()
+            );
+        }
+        let (hit, total) = self.totals();
+        let _ = writeln!(
+            s,
+            "| **Total** | **{hit}/{total}** | **{:.1}%** |",
+            pct(hit, total)
+        );
+        let missed: Vec<&FileRow> = rows.iter().filter(|r| !r.missed.is_empty()).collect();
+        if !missed.is_empty() {
+            s.push_str("\n**Not covered**\n\n");
+            for r in missed {
+                let parts: Vec<String> = r
+                    .missed
+                    .iter()
+                    .map(|&(a, b)| match links.and_then(|l| l.url(&r.path, a, b)) {
+                        Some(u) => format!("[{}]({u})", range_text(a, b)),
+                        None => range_text(a, b),
+                    })
+                    .collect();
+                let _ = writeln!(s, "- `{}`: {}", name(&r.path), parts.join(", "));
+            }
+        }
+        s
+    }
+
     /// Writes an lcov tracefile (`TN`/`SF`/`DA`/`LF`/`LH` records).
     pub fn to_lcov(&self) -> String {
         let mut s = String::new();
