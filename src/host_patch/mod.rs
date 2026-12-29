@@ -30,6 +30,10 @@ const SNIPPET: &str = include_str!("snippet.rs");
 const ANCHOR: &str =
     "            host.budget_ref().reset()?;\n            host.try_borrow_events_mut()?.clear();";
 
+/// The soroban-env-host major versions [`ANCHOR`] has been checked
+/// against, inclusive.
+pub const HOST_VERSIONS: (u32, u32) = (22, 30);
+
 const MARKER: &str = ".sorocov-patched";
 
 /// Finds the single `soroban-env-host` version in a `Cargo.lock`.
