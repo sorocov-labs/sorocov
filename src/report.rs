@@ -365,6 +365,34 @@ mod tests {
         assert_eq!(range_text(7, 8), "7-8");
     }
 
+    fn two_files() -> LineCoverage {
+        let mut files = BTreeMap::new();
+        files.insert("a.rs".to_string(), BTreeMap::from([(1, true), (2, true)]));
+        files.insert("b.rs".to_string(), BTreeMap::from([(1, true), (2, false)]));
+        LineCoverage {
+            files,
+            functions: BTreeMap::new(),
+        }
+    }
+
+    #[test]
+    fn sorts_least_covered_first() {
+        let cov = two_files();
+        let names = |s| cov.rows(s).into_iter().map(|r| r.path).collect::<Vec<_>>();
+        assert_eq!(names(SortBy::Name), ["a.rs", "b.rs"]);
+        assert_eq!(names(SortBy::Coverage), ["b.rs", "a.rs"]);
+        let summary = cov.summary_with(&SummaryOptions {
+            sort: SortBy::Coverage,
+            show_source: false,
+        });
+        assert!(
+            summary
+                .lines()
+                .any(|l| l.starts_with("b.rs ") && l.ends_with(" 50.0%")),
+            "{summary}"
+        );
+    }
+
     #[test]
     fn parses_a_snapshot_event() {
         let e: Value = serde_json::json!({
