@@ -22,3 +22,7 @@ sorocov completions zsh > ~/.zfunc/_sorocov
 # fish
 sorocov completions fish > ~/.config/fish/completions/sorocov.fish
 ```
+
+## Version
+
+`sorocov -V` prints the version. `sorocov --version` also prints the soroban-env-host versions the `sorocov test` patch has been checked against, for example `sorocov 0.1.0 (patches soroban-env-host 22-30)`. A host outside that range may still work; if it doesn't, `sorocov test` stops with an error naming the version.
