@@ -82,6 +82,7 @@ enum Format {
     Summary,
     Lcov,
     Json,
+    Markdown,
 }
 
 fn main() -> Result<()> {
@@ -159,6 +160,7 @@ fn main() -> Result<()> {
             };
             let mut text = String::new();
             let mut contracts = Vec::new();
+            let links = report::Links::from_env();
             let (mut hit, mut total) = (0, 0);
             for m in &maps {
                 let map: CoverageMap = serde_json::from_str(
@@ -189,6 +191,7 @@ fn main() -> Result<()> {
                     Format::Summary => text.push_str(&cov.summary_with(&opts)),
                     Format::Lcov => text.push_str(&cov.to_lcov()),
                     Format::Json => contracts.push(cov.to_json(&m.display().to_string())),
+                    Format::Markdown => text.push_str(&cov.to_markdown(sort, links.as_ref())),
                 }
             }
             if let Format::Json = format {
