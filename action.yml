@@ -82,9 +82,8 @@ runs:
         echo "lcov=$LCOV" >> "$GITHUB_OUTPUT"
         {
           echo '### sorocov'
-          echo '```text'
-          "$bin" report "${maps[@]}" . target/sorocov/events.jsonl
-          echo '```'
+          echo
+          "$bin" report "${maps[@]}" . target/sorocov/events.jsonl --format markdown --sort coverage
         } >> "$GITHUB_STEP_SUMMARY"
         extra=()
         if [ -n "$FAIL_UNDER" ]; then extra=(--fail-under "$FAIL_UNDER"); fi
