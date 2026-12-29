@@ -296,6 +296,15 @@ impl LineCoverage {
         json!({"map": map, "files": files, "functions": functions, "total": totals_json(hit, total)})
     }
 
+    /// Files whose line coverage is below `min` percent, least covered
+    /// first.
+    pub fn files_below(&self, min: f64) -> Vec<FileRow> {
+        self.rows(SortBy::Coverage)
+            .into_iter()
+            .filter(|r| r.percent() < min)
+            .collect()
+    }
+
     /// A Markdown table of files, then the uncovered lines, linked to the
     /// source on GitHub when `links` is given.
     pub fn to_markdown(&self, sort: SortBy, links: Option<&Links>) -> String {
@@ -540,6 +549,14 @@ mod tests {
                 .any(|l| l.starts_with("b.rs ") && l.ends_with(" 50.0%")),
             "{summary}"
         );
+    }
+
+    #[test]
+    fn finds_files_below_a_threshold() {
+        let below = two_files().files_below(80.0);
+        assert_eq!(below.len(), 1);
+        assert_eq!(below[0].path, "b.rs");
+        assert!(two_files().files_below(50.0).is_empty());
     }
 
     #[test]
