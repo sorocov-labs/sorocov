@@ -83,6 +83,17 @@ enum Cmd {
         /// Fail when line coverage is below this percentage.
         #[arg(long)]
         fail_under: Option<f64>,
+        /// Order of files in the summary and Markdown reports.
+        #[arg(long, value_enum, default_value = "name")]
+        sort: report::SortBy,
+        /// Print the source of uncovered lines in the summary (when the
+        /// files exist on this machine).
+        #[arg(long)]
+        show_source: bool,
+        /// Fail when any single file's line coverage is below this
+        /// percentage, and list those files.
+        #[arg(long)]
+        fail_under_file: Option<f64>,
     },
 }
 
@@ -90,6 +101,8 @@ enum Cmd {
 enum Format {
     Summary,
     Lcov,
+    Json,
+    Markdown,
 }
 
 fn run() -> Result<()> {
@@ -152,6 +165,9 @@ fn run() -> Result<()> {
             output,
             all_files,
             fail_under,
+            sort,
+            show_source,
+            fail_under_file,
         } => {
             let mut files = Vec::new();
             for i in &inputs {
@@ -162,7 +178,11 @@ fn run() -> Result<()> {
                 }
             }
             let hits = report::collect(&files)?;
+            let opts = report::SummaryOptions { sort, show_source };
             let mut text = String::new();
+            let mut contracts = Vec::new();
+            let links = report::Links::from_env();
+            let mut below = Vec::new();
             let (mut hit, mut total) = (0, 0);
             for m in &maps {
                 let map: CoverageMap = serde_json::from_str(
@@ -189,10 +209,19 @@ fn run() -> Result<()> {
                 let (a, b) = cov.totals();
                 hit += a;
                 total += b;
-                text.push_str(&match format {
-                    Format::Summary => cov.summary(),
-                    Format::Lcov => cov.to_lcov(),
-                });
+                if let Some(min) = fail_under_file {
+                    below.extend(cov.files_below(min));
+                }
+                match format {
+                    Format::Summary => text.push_str(&cov.summary_with(&opts)),
+                    Format::Lcov => text.push_str(&cov.to_lcov()),
+                    Format::Json => contracts.push(cov.to_json(&m.display().to_string())),
+                    Format::Markdown => text.push_str(&cov.to_markdown(sort, links.as_ref())),
+                }
+            }
+            if let Format::Json = format {
+                text = serde_json::to_string_pretty(&report::json_report(contracts, hit, total))?;
+                text.push('\n');
             }
             match output {
                 Some(p) => {
@@ -205,6 +234,17 @@ fn run() -> Result<()> {
                 if got < min {
                     bail!("line coverage {got:.1}% is below --fail-under {min}%");
                 }
+            }
+            if let (Some(min), false) = (fail_under_file, below.is_empty()) {
+                let list: Vec<String> = below
+                    .iter()
+                    .map(|r| format!("  {}: {:.1}%", r.path, r.percent()))
+                    .collect();
+                bail!(
+                    "{} file(s) below --fail-under-file {min}%:\n{}",
+                    below.len(),
+                    list.join("\n")
+                );
             }
         }
     }
