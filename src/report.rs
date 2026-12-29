@@ -522,6 +522,31 @@ mod tests {
     }
 
     #[test]
+    fn markdown_links_uncovered_lines() {
+        let links = Links {
+            server: "https://github.com".into(),
+            repo: "o/r".into(),
+            sha: "abc".into(),
+            workspace: Some("/w".into()),
+        };
+        let mut cov = two_files();
+        let b = cov.files.remove("b.rs").unwrap();
+        cov.files.insert("/w/src/b.rs".into(), b);
+        let md = cov.to_markdown(SortBy::Name, Some(&links));
+        assert!(md.contains("| `src/b.rs` | 1/2 | 50.0% |"), "{md}");
+        assert!(
+            md.contains("[2](https://github.com/o/r/blob/abc/src/b.rs#L2)"),
+            "{md}"
+        );
+        assert!(md.contains("| **Total** | **3/4** | **75.0%** |"), "{md}");
+        assert_eq!(links.url("/elsewhere/x.rs", 1, 3), None);
+        assert_eq!(
+            links.url("src/x.rs", 1, 3).as_deref(),
+            Some("https://github.com/o/r/blob/abc/src/x.rs#L1-L3")
+        );
+    }
+
+    #[test]
     fn parses_a_snapshot_event() {
         let e: Value = serde_json::json!({
             "event": {"ext": "v0", "contract_id": "C", "type_": "contract",
