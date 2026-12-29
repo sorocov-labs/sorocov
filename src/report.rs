@@ -7,7 +7,7 @@ use std::{
 };
 
 use anyhow::{Context as _, Result};
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use crate::{instrument::TOPIC, map::CoverageMap};
 
@@ -266,6 +266,36 @@ impl LineCoverage {
         rows
     }
 
+    /// This contract's coverage as a JSON object (see
+    /// docs/report-formats.md). `map` is the coverage map it came from.
+    pub fn to_json(&self, map: &str) -> Value {
+        let files: Vec<Value> = self
+            .rows(SortBy::Name)
+            .into_iter()
+            .map(|r| {
+                let lines: serde_json::Map<String, Value> = self.files[&r.path]
+                    .iter()
+                    .map(|(l, h)| (l.to_string(), Value::Bool(*h)))
+                    .collect();
+                json!({
+                    "path": r.path,
+                    "lines_hit": r.hit,
+                    "lines_total": r.total,
+                    "percent": r.percent(),
+                    "uncovered": r.missed.iter().map(|&(a, b)| [a, b]).collect::<Vec<_>>(),
+                    "lines": lines,
+                })
+            })
+            .collect();
+        let functions: Vec<Value> = self
+            .functions
+            .iter()
+            .map(|(name, (hit, total))| json!({"name": name, "blocks_hit": hit, "blocks_total": total}))
+            .collect();
+        let (hit, total) = self.totals();
+        json!({"map": map, "files": files, "functions": functions, "total": totals_json(hit, total)})
+    }
+
     /// Writes an lcov tracefile (`TN`/`SF`/`DA`/`LF`/`LH` records).
     pub fn to_lcov(&self) -> String {
         let mut s = String::new();
@@ -320,6 +350,16 @@ impl LineCoverage {
         let _ = writeln!(s, "total: {hit}/{total} lines ({:.1}%)", pct(hit, total));
         s
     }
+}
+
+fn totals_json(hit: usize, total: usize) -> Value {
+    json!({"lines_hit": hit, "lines_total": total, "percent": pct(hit, total)})
+}
+
+/// The whole `--format json` document: one entry per coverage map and
+/// the overall totals.
+pub fn json_report(contracts: Vec<Value>, hit: usize, total: usize) -> Value {
+    json!({"sorocov_report": 1, "contracts": contracts, "total": totals_json(hit, total)})
 }
 
 pub fn pct(hit: usize, total: usize) -> f64 {
