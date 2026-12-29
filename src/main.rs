@@ -78,6 +78,10 @@ enum Cmd {
         /// files exist on this machine).
         #[arg(long)]
         show_source: bool,
+        /// Fail when any single file's line coverage is below this
+        /// percentage, and list those files.
+        #[arg(long)]
+        fail_under_file: Option<f64>,
     },
 }
 
@@ -149,6 +153,7 @@ fn main() -> Result<()> {
             fail_under,
             sort,
             show_source,
+            fail_under_file,
         } => {
             let mut files = Vec::new();
             for i in &inputs {
@@ -163,6 +168,7 @@ fn main() -> Result<()> {
             let mut text = String::new();
             let mut contracts = Vec::new();
             let links = report::Links::from_env();
+            let mut below = Vec::new();
             let (mut hit, mut total) = (0, 0);
             for m in &maps {
                 let map: CoverageMap = serde_json::from_str(
@@ -189,6 +195,9 @@ fn main() -> Result<()> {
                 let (a, b) = cov.totals();
                 hit += a;
                 total += b;
+                if let Some(min) = fail_under_file {
+                    below.extend(cov.files_below(min));
+                }
                 match format {
                     Format::Summary => text.push_str(&cov.summary_with(&opts)),
                     Format::Lcov => text.push_str(&cov.to_lcov()),
@@ -211,6 +220,17 @@ fn main() -> Result<()> {
                 if got < min {
                     bail!("line coverage {got:.1}% is below --fail-under {min}%");
                 }
+            }
+            if let (Some(min), false) = (fail_under_file, below.is_empty()) {
+                let list: Vec<String> = below
+                    .iter()
+                    .map(|r| format!("  {}: {:.1}%", r.path, r.percent()))
+                    .collect();
+                bail!(
+                    "{} file(s) below --fail-under-file {min}%:\n{}",
+                    below.len(),
+                    list.join("\n")
+                );
             }
         }
     }
