@@ -37,6 +37,9 @@ enum Cmd {
         /// and contract errors) or `calls` (also before every host call).
         #[arg(long, default_value = "exit")]
         flush: FlushMode,
+        /// Also print how many probes each function got, largest first.
+        #[arg(short, long)]
+        verbose: bool,
     },
     /// Run `cargo test` with a patched Soroban host that records coverage
     /// events from every contract call, including failed ones.
@@ -87,6 +90,7 @@ fn main() -> Result<()> {
             output,
             map,
             flush,
+            verbose,
         } => {
             let bytes =
                 std::fs::read(&wasm).with_context(|| format!("reading {}", wasm.display()))?;
@@ -106,6 +110,11 @@ fn main() -> Result<()> {
                 out.wasm.len(),
                 map_path.display()
             );
+            if verbose {
+                for (name, n) in probe_counts(&out.map) {
+                    eprintln!("  {n:>6}  {name}");
+                }
+            }
         }
         Cmd::Test {
             workspace,
@@ -204,7 +213,6 @@ fn default_map_path(output: &std::path::Path) -> PathBuf {
 }
 
 /// Probes per function in `map`, largest first, then by name.
-#[allow(dead_code)]
 fn probe_counts(map: &CoverageMap) -> Vec<(&str, usize)> {
     let mut counts = vec![0usize; map.functions.len()];
     for p in &map.probes {
