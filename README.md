@@ -70,9 +70,11 @@ mod counter {
 
 | Command | What it does |
 |---|---|
-| `sorocov instrument <wasm> [-o out] [--map path] [--flush exit\|calls]` | Adds counters. Writes the WASM (in place by default) and a `.sorocov.json` coverage map. |
+| `sorocov instrument <wasm>... [-o out] [--map path] [--flush exit\|calls] [-v]` | Adds counters. Writes each WASM (in place by default) and a `.sorocov.json` coverage map. |
 | `sorocov test [--workspace dir] [-- cargo test args]` | Runs `cargo test` with the recording host and writes `target/sorocov/events.jsonl`. |
 | `sorocov report --map <map>... [inputs] [--format summary\|lcov] [-o file] [--fail-under N]` | Turns events from `events.jsonl` files and `test_snapshots` into coverage. |
+
+Shell completions, exit codes and more examples are in [docs/cli.md](docs/cli.md).
 
 ## Status
 

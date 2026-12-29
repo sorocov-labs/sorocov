@@ -51,14 +51,16 @@ runs:
       run: |
         bin="$RUNNER_TEMP/sorocov/bin/sorocov"
         : > "$RUNNER_TEMP/sorocov-maps"
+        wasms=()
         while IFS= read -r pkg; do
           pkg="${pkg//[[:space:]]/}"
           [ -n "$pkg" ] || continue
           cargo build --locked --profile coverage --target wasm32v1-none -p "$pkg"
           wasm="target/wasm32v1-none/coverage/${pkg//-/_}.wasm"
-          "$bin" instrument "$wasm"
+          wasms+=("$wasm")
           echo "$wasm.sorocov.json" >> "$RUNNER_TEMP/sorocov-maps"
         done <<< "$CONTRACTS"
+        "$bin" instrument "${wasms[@]}"
     - name: Run tests with coverage recording
       shell: bash
       working-directory: ${{ inputs.working-directory }}

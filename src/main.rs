@@ -1,7 +1,10 @@
-use std::path::PathBuf;
+use std::{
+    path::{Path, PathBuf},
+    process::ExitCode,
+};
 
 use anyhow::{Context as _, Result, bail};
-use clap::{Parser, Subcommand, ValueEnum};
+use clap::{CommandFactory, FromArgMatches, Parser, Subcommand, ValueEnum};
 use sorocov::{
     instrument::{Options, instrument},
     map::{CoverageMap, FlushMode, MAP_VERSION},
@@ -23,8 +26,9 @@ struct Cli {
 enum Cmd {
     /// Add coverage counters to a contract built with DWARF line tables.
     Instrument {
-        /// The contract WASM file (built with the `coverage` profile).
-        wasm: PathBuf,
+        /// The contract WASM files (built with the `coverage` profile).
+        #[arg(required = true)]
+        wasm: Vec<PathBuf>,
         /// Where to write the instrumented WASM. Defaults to overwriting
         /// the input, so tests that import it pick it up unchanged.
         #[arg(short, long)]
@@ -37,6 +41,14 @@ enum Cmd {
         /// and contract errors) or `calls` (also before every host call).
         #[arg(long, default_value = "exit")]
         flush: FlushMode,
+        /// Also print how many probes each function got, largest first.
+        #[arg(short, long)]
+        verbose: bool,
+    },
+    /// Print a shell completion script to stdout.
+    Completions {
+        /// The shell to generate completions for.
+        shell: clap_complete::Shell,
     },
     /// Run `cargo test` with a patched Soroban host that records coverage
     /// events from every contract call, including failed ones.
@@ -80,31 +92,33 @@ enum Format {
     Lcov,
 }
 
-fn main() -> Result<()> {
-    match Cli::parse().cmd {
+fn run() -> Result<()> {
+    match parse_cli().cmd {
         Cmd::Instrument {
             wasm,
             output,
             map,
             flush,
+            verbose,
         } => {
-            let bytes =
-                std::fs::read(&wasm).with_context(|| format!("reading {}", wasm.display()))?;
-            let out = instrument(&bytes, &Options { flush })?;
-            let output = output.unwrap_or_else(|| wasm.clone());
-            let map_path = map.unwrap_or_else(|| default_map_path(&output));
-            std::fs::write(&output, &out.wasm)
-                .with_context(|| format!("writing {}", output.display()))?;
-            std::fs::write(&map_path, serde_json::to_string_pretty(&out.map)?)
-                .with_context(|| format!("writing {}", map_path.display()))?;
-            eprintln!(
-                "instrumented {}: {} probes in {} functions, {} -> {} bytes; map at {}",
-                wasm.display(),
-                out.map.probes.len(),
-                out.map.functions.len(),
-                bytes.len(),
-                out.wasm.len(),
-                map_path.display()
+            if wasm.len() > 1 && (output.is_some() || map.is_some()) {
+                return Err(UsageError(
+                    "-o/--output and --map need a single input WASM; with several, each file \
+                     is instrumented in place"
+                        .into(),
+                )
+                .into());
+            }
+            for w in &wasm {
+                instrument_one(w, output.clone(), map.clone(), flush, verbose)?;
+            }
+        }
+        Cmd::Completions { shell } => {
+            clap_complete::generate(
+                shell,
+                &mut Cli::command(),
+                "sorocov",
+                &mut std::io::stdout(),
             );
         }
         Cmd::Test {
@@ -201,4 +215,144 @@ fn default_map_path(output: &std::path::Path) -> PathBuf {
     let mut s = output.as_os_str().to_owned();
     s.push(".sorocov.json");
     PathBuf::from(s)
+}
+
+/// Probes per function in `map`, largest first, then by name.
+fn probe_counts(map: &CoverageMap) -> Vec<(&str, usize)> {
+    let mut counts = vec![0usize; map.functions.len()];
+    for p in &map.probes {
+        if let Some(c) = counts.get_mut(p.function as usize) {
+            *c += 1;
+        }
+    }
+    let mut out: Vec<(&str, usize)> = map
+        .functions
+        .iter()
+        .map(String::as_str)
+        .zip(counts)
+        .collect();
+    out.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(b.0)));
+    out
+}
+
+/// Instruments one WASM file and writes it with its coverage map.
+fn instrument_one(
+    wasm: &Path,
+    output: Option<PathBuf>,
+    map: Option<PathBuf>,
+    flush: FlushMode,
+    verbose: bool,
+) -> Result<()> {
+    let bytes = std::fs::read(wasm).with_context(|| format!("reading {}", wasm.display()))?;
+    let out = instrument(&bytes, &Options { flush })?;
+    let output = output.unwrap_or_else(|| wasm.to_path_buf());
+    let map_path = map.unwrap_or_else(|| default_map_path(&output));
+    std::fs::write(&output, &out.wasm).with_context(|| format!("writing {}", output.display()))?;
+    std::fs::write(&map_path, serde_json::to_string_pretty(&out.map)?)
+        .with_context(|| format!("writing {}", map_path.display()))?;
+    eprintln!(
+        "instrumented {}: {} probes in {} functions, {} -> {} bytes; map at {}",
+        wasm.display(),
+        out.map.probes.len(),
+        out.map.functions.len(),
+        bytes.len(),
+        out.wasm.len(),
+        map_path.display()
+    );
+    if verbose {
+        for (name, n) in probe_counts(&out.map).into_iter().filter(|(_, n)| *n > 0) {
+            eprintln!("  {n:>6}  {name}");
+        }
+    }
+    Ok(())
+}
+
+/// A problem with the arguments or inputs, as opposed to a check that
+/// failed (tests, `--fail-under`).
+#[derive(Debug)]
+struct UsageError(String);
+
+impl std::fmt::Display for UsageError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for UsageError {}
+
+fn main() -> ExitCode {
+    match run() {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("Error: {e:?}");
+            ExitCode::from(exit_code(&e))
+        }
+    }
+}
+
+/// 2 when the arguments or inputs are wrong (clap uses 2 for its own
+/// errors too), 1 when sorocov ran and a check failed.
+fn exit_code(e: &anyhow::Error) -> u8 {
+    let usage = e
+        .chain()
+        .any(|c| c.is::<UsageError>() || c.is::<std::io::Error>() || c.is::<serde_json::Error>());
+    if usage { 2 } else { 1 }
+}
+
+/// Parses the arguments, with a long version that names the
+/// soroban-env-host versions `sorocov test` can patch.
+fn parse_cli() -> Cli {
+    let (lo, hi) = sorocov::host_patch::HOST_VERSIONS;
+    let long = format!(
+        "{} (patches soroban-env-host {lo}-{hi})",
+        env!("CARGO_PKG_VERSION")
+    );
+    // clap wants a `&'static str`; this runs once per process.
+    let long: &'static str = Box::leak(long.into_boxed_str());
+    let matches = Cli::command().long_version(long).get_matches();
+    Cli::from_arg_matches(&matches).unwrap_or_else(|e| e.exit())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sorocov::map::Probe;
+
+    fn map(functions: &[&str], probes: &[u32]) -> CoverageMap {
+        CoverageMap {
+            sorocov: MAP_VERSION,
+            module_id: 0,
+            wasm_sha256: String::new(),
+            words: 1,
+            flush: FlushMode::Exit,
+            files: vec![],
+            functions: functions.iter().map(|s| s.to_string()).collect(),
+            probes: probes
+                .iter()
+                .map(|&function| Probe {
+                    function,
+                    lines: vec![],
+                })
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn probe_counts_are_largest_first_then_by_name() {
+        let m = map(&["b", "a", "c"], &[2, 0, 2, 1, 0]);
+        assert_eq!(probe_counts(&m), [("b", 2), ("c", 2), ("a", 1)]);
+    }
+
+    #[test]
+    fn usage_and_input_errors_exit_2() {
+        let missing = std::fs::read("definitely/not/here.json")
+            .context("reading the map")
+            .unwrap_err();
+        assert_eq!(exit_code(&missing), 2);
+        assert_eq!(exit_code(&UsageError("bad".into()).into()), 2);
+        assert_eq!(
+            exit_code(&anyhow::anyhow!("line coverage 10% is below 80%")),
+            1
+        );
+    }
 }
