@@ -93,6 +93,14 @@ fn main() -> Result<()> {
             flush,
             verbose,
         } => {
+            if wasm.len() > 1 && (output.is_some() || map.is_some()) {
+                return Err(UsageError(
+                    "-o/--output and --map need a single input WASM; with several, each file \
+                     is instrumented in place"
+                        .into(),
+                )
+                .into());
+            }
             for w in &wasm {
                 instrument_one(w, output.clone(), map.clone(), flush, verbose)?;
             }
