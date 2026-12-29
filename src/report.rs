@@ -255,17 +255,18 @@ impl LineCoverage {
 
     pub fn summary(&self) -> String {
         let mut s = String::new();
-        for (file, lines) in &self.files {
-            let hit = lines.values().filter(|&&h| h).count();
-            let missed: Vec<String> = compress(lines.iter().filter(|(_, h)| !**h).map(|(l, _)| *l));
+        for r in self.rows() {
             let _ = writeln!(
                 s,
-                "{file}: {hit}/{} lines ({:.1}%)",
-                lines.len(),
-                pct(hit, lines.len())
+                "{}: {}/{} lines ({:.1}%)",
+                r.path,
+                r.hit,
+                r.total,
+                r.percent()
             );
-            if !missed.is_empty() {
-                let _ = writeln!(s, "  not covered: {}", missed.join(", "));
+            if !r.missed.is_empty() {
+                let list: Vec<String> = r.missed.iter().map(|&(a, b)| range_text(a, b)).collect();
+                let _ = writeln!(s, "  not covered: {}", list.join(", "));
             }
         }
         let (hit, total) = self.totals();
@@ -303,24 +304,18 @@ fn range_text(a: u32, b: u32) -> String {
     }
 }
 
-/// Turns sorted line numbers into ranges such as `12-14, 20`.
-fn compress(lines: impl Iterator<Item = u32>) -> Vec<String> {
-    ranges(lines)
-        .into_iter()
-        .map(|(a, b)| range_text(a, b))
-        .collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn compress_makes_ranges() {
+    fn ranges_join_consecutive_lines() {
         assert_eq!(
-            compress([1, 2, 3, 5, 7, 8].into_iter()),
-            ["1-3", "5", "7-8"]
+            ranges([1, 2, 3, 5, 7, 8].into_iter()),
+            [(1, 3), (5, 5), (7, 8)]
         );
+        assert_eq!(range_text(5, 5), "5");
+        assert_eq!(range_text(7, 8), "7-8");
     }
 
     #[test]
