@@ -111,7 +111,7 @@ fn main() -> Result<()> {
                 map_path.display()
             );
             if verbose {
-                for (name, n) in probe_counts(&out.map) {
+                for (name, n) in probe_counts(&out.map).into_iter().filter(|(_, n)| *n > 0) {
                     eprintln!("  {n:>6}  {name}");
                 }
             }
