@@ -74,6 +74,10 @@ enum Cmd {
         /// Order of files in the summary and Markdown reports.
         #[arg(long, value_enum, default_value = "name")]
         sort: report::SortBy,
+        /// Print the source of uncovered lines in the summary (when the
+        /// files exist on this machine).
+        #[arg(long)]
+        show_source: bool,
     },
 }
 
@@ -144,6 +148,7 @@ fn main() -> Result<()> {
             all_files,
             fail_under,
             sort,
+            show_source,
         } => {
             let mut files = Vec::new();
             for i in &inputs {
@@ -154,10 +159,7 @@ fn main() -> Result<()> {
                 }
             }
             let hits = report::collect(&files)?;
-            let opts = report::SummaryOptions {
-                sort,
-                ..Default::default()
-            };
+            let opts = report::SummaryOptions { sort, show_source };
             let mut text = String::new();
             let mut contracts = Vec::new();
             let links = report::Links::from_env();
