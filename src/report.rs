@@ -371,6 +371,9 @@ impl LineCoverage {
             if !r.missed.is_empty() {
                 let list: Vec<String> = r.missed.iter().map(|&(a, b)| range_text(a, b)).collect();
                 let _ = writeln!(s, "  not covered: {}", list.join(", "));
+                if opts.show_source {
+                    s.push_str(&source_excerpt(&r.path, &r.missed));
+                }
             }
         }
         if rows.len() > 1 {
@@ -400,6 +403,24 @@ fn totals_json(hit: usize, total: usize) -> Value {
 /// the overall totals.
 pub fn json_report(contracts: Vec<Value>, hit: usize, total: usize) -> Value {
     json!({"sorocov_report": 1, "contracts": contracts, "total": totals_json(hit, total)})
+}
+
+/// The source of each run in `missed`, numbered, or nothing when `path`
+/// can't be read from here (for example a report made on another machine).
+pub fn source_excerpt(path: &str, missed: &[(u32, u32)]) -> String {
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return String::new();
+    };
+    let lines: Vec<&str> = text.lines().collect();
+    let mut s = String::new();
+    for &(a, b) in missed {
+        for n in a..=b {
+            if let Some(l) = n.checked_sub(1).and_then(|i| lines.get(i as usize)) {
+                let _ = writeln!(s, "    {n:>5} | {l}");
+            }
+        }
+    }
+    s
 }
 
 /// Builds `blob/<sha>/<file>#L<n>` links for Markdown reports on GitHub.
