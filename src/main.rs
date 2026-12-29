@@ -1,4 +1,7 @@
-use std::path::{Path, PathBuf};
+use std::{
+    path::{Path, PathBuf},
+    process::ExitCode,
+};
 
 use anyhow::{Context as _, Result, bail};
 use clap::{Parser, Subcommand, ValueEnum};
@@ -84,7 +87,7 @@ enum Format {
     Lcov,
 }
 
-fn main() -> Result<()> {
+fn run() -> Result<()> {
     match Cli::parse().cmd {
         Cmd::Instrument {
             wasm,
@@ -263,3 +266,22 @@ impl std::fmt::Display for UsageError {
 }
 
 impl std::error::Error for UsageError {}
+
+fn main() -> ExitCode {
+    match run() {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("Error: {e:?}");
+            ExitCode::from(exit_code(&e))
+        }
+    }
+}
+
+/// 2 when the arguments or inputs are wrong (clap uses 2 for its own
+/// errors too), 1 when sorocov ran and a check failed.
+fn exit_code(e: &anyhow::Error) -> u8 {
+    let usage = e
+        .chain()
+        .any(|c| c.is::<UsageError>() || c.is::<std::io::Error>() || c.is::<serde_json::Error>());
+    if usage { 2 } else { 1 }
+}
