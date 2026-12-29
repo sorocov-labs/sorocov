@@ -253,32 +253,33 @@ pub fn pct(hit: usize, total: usize) -> f64 {
     }
 }
 
-/// Turns sorted line numbers into ranges such as `12-14, 20`.
-fn compress(lines: impl Iterator<Item = u32>) -> Vec<String> {
-    let mut out = Vec::new();
-    let mut run: Option<(u32, u32)> = None;
+/// Turns sorted line numbers into inclusive `(first, last)` runs.
+pub fn ranges(lines: impl Iterator<Item = u32>) -> Vec<(u32, u32)> {
+    let mut out: Vec<(u32, u32)> = Vec::new();
     for l in lines {
-        run = match run {
-            Some((a, b)) if l == b + 1 => Some((a, l)),
-            Some((a, b)) => {
-                out.push(if a == b {
-                    a.to_string()
-                } else {
-                    format!("{a}-{b}")
-                });
-                Some((l, l))
-            }
-            None => Some((l, l)),
-        };
-    }
-    if let Some((a, b)) = run {
-        out.push(if a == b {
-            a.to_string()
-        } else {
-            format!("{a}-{b}")
-        });
+        match out.last_mut() {
+            Some((_, b)) if l == *b + 1 => *b = l,
+            _ => out.push((l, l)),
+        }
     }
     out
+}
+
+/// `12` or `12-14`.
+fn range_text(a: u32, b: u32) -> String {
+    if a == b {
+        a.to_string()
+    } else {
+        format!("{a}-{b}")
+    }
+}
+
+/// Turns sorted line numbers into ranges such as `12-14, 20`.
+fn compress(lines: impl Iterator<Item = u32>) -> Vec<String> {
+    ranges(lines)
+        .into_iter()
+        .map(|(a, b)| range_text(a, b))
+        .collect()
 }
 
 #[cfg(test)]
