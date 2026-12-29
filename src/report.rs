@@ -362,6 +362,54 @@ pub fn json_report(contracts: Vec<Value>, hit: usize, total: usize) -> Value {
     json!({"sorocov_report": 1, "contracts": contracts, "total": totals_json(hit, total)})
 }
 
+/// Builds `blob/<sha>/<file>#L<n>` links for Markdown reports on GitHub.
+pub struct Links {
+    server: String,
+    repo: String,
+    sha: String,
+    workspace: Option<String>,
+}
+
+impl Links {
+    /// Reads `GITHUB_REPOSITORY` and `GITHUB_SHA` (plus `GITHUB_SERVER_URL`
+    /// and `GITHUB_WORKSPACE` when set). `None` outside GitHub Actions.
+    pub fn from_env() -> Option<Self> {
+        let var = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty());
+        Some(Self {
+            repo: var("GITHUB_REPOSITORY")?,
+            sha: var("GITHUB_SHA")?,
+            server: var("GITHUB_SERVER_URL").unwrap_or_else(|| "https://github.com".into()),
+            workspace: var("GITHUB_WORKSPACE"),
+        })
+    }
+
+    /// `path` relative to the repository, when it is inside it.
+    pub fn relative<'a>(&self, path: &'a str) -> Option<&'a str> {
+        let p = path.trim_start_matches("./");
+        if !p.starts_with('/') && !p.contains(':') {
+            return Some(p);
+        }
+        let ws = self.workspace.as_deref()?.trim_end_matches('/');
+        p.strip_prefix(ws)?.strip_prefix('/')
+    }
+
+    /// A link to lines `a..=b` of `path`, when `path` is in the repository.
+    pub fn url(&self, path: &str, a: u32, b: u32) -> Option<String> {
+        let rel = self.relative(path)?;
+        let anchor = if a == b {
+            format!("L{a}")
+        } else {
+            format!("L{a}-L{b}")
+        };
+        Some(format!(
+            "{}/{}/blob/{}/{rel}#{anchor}",
+            self.server.trim_end_matches('/'),
+            self.repo,
+            self.sha
+        ))
+    }
+}
+
 pub fn pct(hit: usize, total: usize) -> f64 {
     if total == 0 {
         100.0
