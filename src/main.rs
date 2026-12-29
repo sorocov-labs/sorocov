@@ -71,6 +71,9 @@ enum Cmd {
         /// Fail when line coverage is below this percentage.
         #[arg(long)]
         fail_under: Option<f64>,
+        /// Order of files in the summary and Markdown reports.
+        #[arg(long, value_enum, default_value = "name")]
+        sort: report::SortBy,
     },
 }
 
@@ -138,6 +141,7 @@ fn main() -> Result<()> {
             output,
             all_files,
             fail_under,
+            sort,
         } => {
             let mut files = Vec::new();
             for i in &inputs {
@@ -148,6 +152,10 @@ fn main() -> Result<()> {
                 }
             }
             let hits = report::collect(&files)?;
+            let opts = report::SummaryOptions {
+                sort,
+                ..Default::default()
+            };
             let mut text = String::new();
             let (mut hit, mut total) = (0, 0);
             for m in &maps {
@@ -176,7 +184,7 @@ fn main() -> Result<()> {
                 hit += a;
                 total += b;
                 text.push_str(&match format {
-                    Format::Summary => cov.summary(),
+                    Format::Summary => cov.summary_with(&opts),
                     Format::Lcov => cov.to_lcov(),
                 });
             }
