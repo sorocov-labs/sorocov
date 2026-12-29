@@ -4,7 +4,7 @@ use std::{
 };
 
 use anyhow::{Context as _, Result, bail};
-use clap::{CommandFactory, Parser, Subcommand, ValueEnum};
+use clap::{CommandFactory, FromArgMatches, Parser, Subcommand, ValueEnum};
 use sorocov::{
     instrument::{Options, instrument},
     map::{CoverageMap, FlushMode, MAP_VERSION},
@@ -93,7 +93,7 @@ enum Format {
 }
 
 fn run() -> Result<()> {
-    match Cli::parse().cmd {
+    match parse_cli().cmd {
         Cmd::Instrument {
             wasm,
             output,
@@ -297,4 +297,18 @@ fn exit_code(e: &anyhow::Error) -> u8 {
         .chain()
         .any(|c| c.is::<UsageError>() || c.is::<std::io::Error>() || c.is::<serde_json::Error>());
     if usage { 2 } else { 1 }
+}
+
+/// Parses the arguments, with a long version that names the
+/// soroban-env-host versions `sorocov test` can patch.
+fn parse_cli() -> Cli {
+    let (lo, hi) = sorocov::host_patch::HOST_VERSIONS;
+    let long = format!(
+        "{} (patches soroban-env-host {lo}-{hi})",
+        env!("CARGO_PKG_VERSION")
+    );
+    // clap wants a `&'static str`; this runs once per process.
+    let long: &'static str = Box::leak(long.into_boxed_str());
+    let matches = Cli::command().long_version(long).get_matches();
+    Cli::from_arg_matches(&matches).unwrap_or_else(|e| e.exit())
 }
