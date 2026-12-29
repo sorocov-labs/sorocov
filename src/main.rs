@@ -202,3 +202,22 @@ fn default_map_path(output: &std::path::Path) -> PathBuf {
     s.push(".sorocov.json");
     PathBuf::from(s)
 }
+
+/// Probes per function in `map`, largest first, then by name.
+#[allow(dead_code)]
+fn probe_counts(map: &CoverageMap) -> Vec<(&str, usize)> {
+    let mut counts = vec![0usize; map.functions.len()];
+    for p in &map.probes {
+        if let Some(c) = counts.get_mut(p.function as usize) {
+            *c += 1;
+        }
+    }
+    let mut out: Vec<(&str, usize)> = map
+        .functions
+        .iter()
+        .map(String::as_str)
+        .zip(counts)
+        .collect();
+    out.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(b.0)));
+    out
+}
